@@ -1,11 +1,24 @@
 // Thư viện câu lạc bộ đọc sách. Chạy: node src/app.js <lệnh> [tham số]
 // Hợp đồng các lệnh (kết quả in ra, câu lỗi, mã thoát): docs/contract.md.
-const { readData } = require('./store');
+const { readData, writeData } = require('./store');
+const { today, addDays, formatDate } = require('./dates');
 
 const USAGE = [
   'Cách dùng:',
   '  node src/app.js books                           danh sách sách và số bản còn',
+  '  node src/app.js borrow <mã sách> <mã bạn đọc>   tạo phiếu mượn, hạn trả sau 14 ngày',
 ];
+
+// Chuẩn hóa mã người dùng gõ: bỏ khoảng trắng hai đầu, viết hoa.
+function normalizeCode(value) {
+  return String(value ?? '').trim().toUpperCase();
+}
+
+// Tìm phần tử theo mã, không phân biệt hoa thường.
+function findByCode(list, value) {
+  const code = normalizeCode(value);
+  return list.find((item) => normalizeCode(item.code) === code);
+}
 
 // Số bản còn của một sách: tổng số bản trừ số phiếu chưa trả của sách đó.
 function availableCopies(book, loans) {
@@ -17,7 +30,56 @@ function formatBookLine(book, loans) {
   return `${book.code} | ${book.name} | ${book.author} | còn ${availableCopies(book, loans)}/${book.copies}`;
 }
 
-// Chạy một lệnh. params: mảng chữ sau "node src/app.js", ví dụ ['books'].
+// Mã phiếu mới: số lớn nhất đang có cộng 1, viết đủ 3 chữ số.
+function nextLoanCode(loans) {
+  const max = loans.reduce((m, loan) => {
+    const match = String(loan.code).match(/(\d+)$/);
+    return match ? Math.max(m, Number(match[1])) : m;
+  }, 0);
+  return `PM${String(max + 1).padStart(3, '0')}`;
+}
+
+// Lệnh borrow: kiểm lỗi theo thứ tự hợp đồng, gặp lỗi đầu tiên thì dừng, dữ liệu giữ nguyên.
+function handleBorrow(params) {
+  const [bookInput, readerInput] = params.slice(1);
+  if (!bookInput || !readerInput || !String(bookInput).trim() || !String(readerInput).trim()) {
+    return { code: 1, errors: ['Cách dùng: node src/app.js borrow <mã sách> <mã bạn đọc>'] };
+  }
+  const books = readData('books');
+  const readers = readData('readers');
+  const loans = readData('loans');
+  const book = findByCode(books, bookInput);
+  if (!book) return { code: 1, errors: [`Không có sách ${String(bookInput).trim()}`] };
+  const reader = findByCode(readers, readerInput);
+  if (!reader) return { code: 1, errors: [`Không có bạn đọc ${String(readerInput).trim()}`] };
+
+  const todayStr = today();
+  const readerLoans = loans.filter((loan) => loan.reader === reader.code && !loan.return_date);
+  if (readerLoans.some((loan) => loan.due_date < todayStr)) {
+    return { code: 1, errors: [`${reader.code} có sách quá hạn, cần trả trước khi mượn`] };
+  }
+  if (readerLoans.length >= 3) {
+    return { code: 1, errors: [`${reader.code} đang mượn ${readerLoans.length} cuốn, không mượn thêm được`] };
+  }
+  if (availableCopies(book, loans) <= 0) {
+    return { code: 1, errors: [`Sách ${book.code} đã hết bản`] };
+  }
+
+  const code = nextLoanCode(loans);
+  const dueDate = addDays(todayStr, 14);
+  loans.push({
+    code,
+    book: book.code,
+    reader: reader.code,
+    borrow_date: todayStr,
+    due_date: dueDate,
+    return_date: null,
+  });
+  writeData('loans', loans);
+  return { code: 0, lines: [`Đã tạo phiếu ${code}: ${book.code} cho ${reader.code}, hạn trả ${formatDate(dueDate)}`] };
+}
+
+// Chạy một lệnh. params: mảng chữ sau "node src/app.js", ví dụ ['borrow', 'S03', 'BD05'].
 // Trả { code: mã thoát, lines: các dòng in ra màn hình (console.log), errors: các dòng báo lỗi (console.error) }.
 function run(params) {
   const [command] = params;
@@ -26,6 +88,7 @@ function run(params) {
     const loans = readData('loans');
     return { code: 0, lines: books.map((book) => formatBookLine(book, loans)) };
   }
+  if (command === 'borrow') return handleBorrow(params);
   return { code: 1, errors: USAGE };
 }
 
